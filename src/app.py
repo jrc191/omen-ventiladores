@@ -17,6 +17,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+from cristal import Difuminado, Fondo, Medidor, Segmentado  # noqa: E402
 from curva import Curva  # noqa: E402
 
 ID_APP = "io.github.jrc191.OmenVentiladores"
@@ -25,6 +26,12 @@ CARPETA = Path(__file__).resolve().parent
 URL_VERSION = os.environ.get(
     "OMEN_URL_VERSION", "https://raw.githubusercontent.com/jrc191/omen-ventiladores/main/VERSION")
 
+RUTA_AJUSTES = Path(GLib.get_user_config_dir()) / "omen-ventiladores" / "app.json"
+
+ESTILOS = (
+    ("cristal", "Cristal", "Vidrio y luces según la temperatura"),
+    ("omen", "Omen", "Negro y rojo"),
+)
 ENERGIA = (
     ("power-saver", "Eco", "Menos consumo y ruido"),
     ("balanced", "Equilibrado", "Para el día a día"),
@@ -51,6 +58,22 @@ def pedir(peticion):
             return json.loads(entrada.readline())
 
 
+def cargar_estilo():
+    try:
+        estilo = json.loads(RUTA_AJUSTES.read_text(encoding="utf-8"))["estilo"]
+    except (OSError, ValueError, KeyError, TypeError):
+        estilo = None
+    return estilo if estilo in [clave for clave, *_ in ESTILOS] else ESTILOS[0][0]
+
+
+def guardar_estilo(estilo):
+    try:
+        RUTA_AJUSTES.parent.mkdir(parents=True, exist_ok=True)
+        RUTA_AJUSTES.write_text(json.dumps({"estilo": estilo}), encoding="utf-8")
+    except OSError as error:
+        print(f"No se pudo guardar el estilo: {error}", file=sys.stderr)
+
+
 def version_instalada():
     try:
         return (CARPETA / "VERSION").read_text(encoding="utf-8").strip()
@@ -72,12 +95,16 @@ def etiqueta(texto, clase, **kwargs):
 
 
 class Lectura(Gtk.Box):
-    def __init__(self, nombre):
+    def __init__(self, nombre, es_temperatura):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
                          css_classes=["lectura"])
+        self.unidad = "°C" if es_temperatura else "rpm"
         self.valor = etiqueta("–", "valor")
         self.append(etiqueta(nombre, "nombre"))
         self.append(self.valor)
+
+    def poner(self, numero, vacio="–"):
+        self.valor.set_label(vacio if numero is None else f"{numero} {self.unidad}")
 
 
 class Opciones(Gtk.Box):
@@ -242,42 +269,91 @@ class Ventana(Adw.ApplicationWindow):
         self.chip = "cpu"
         self.temperaturas = {"cpu": None, "gpu": None}
 
+        self.estado = None
+        self.perfil = None
+        self.estilo = self.get_application().estilo
+
         self.aviso = Adw.Banner()
         self.avisos = Adw.ToastOverlay()
-        pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8,
-                         margin_bottom=24, margin_start=24, margin_end=24)
-        self.avisos.set_child(Gtk.ScrolledWindow(
-            hscrollbar_policy=Gtk.PolicyType.NEVER, child=pagina))
+        self.desplazable = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.difuminado = Difuminado(self.desplazable)
+        self.avisos.set_child(self.difuminado)
+        self.cabecera = Adw.HeaderBar()
         vista = Adw.ToolbarView()
-        vista.add_top_bar(Adw.HeaderBar())
+        vista.add_top_bar(self.cabecera)
         vista.add_top_bar(self.aviso)
         vista.set_content(self.avisos)
-        self.set_content(vista)
+        self.fondo = Fondo()
+        capas = Gtk.Overlay(child=self.fondo)
+        capas.add_overlay(vista)
+        self.set_content(capas)
 
-        pagina.append(self.crear_lecturas())
-        pagina.append(etiqueta("MODO DE ENERGÍA", "seccion", margin_top=12))
-        self.opciones_energia = Opciones(ENERGIA, lambda perfil: self.energia.poner(perfil))
-        pagina.append(self.opciones_energia)
-        pagina.append(self.crear_turbo())
-        pagina.append(etiqueta("VENTILADORES", "seccion", margin_top=12))
-        self.opciones_ventilador = Opciones(VENTILADORES, self.al_elegir_modo)
-        pagina.append(self.opciones_ventilador)
-        self.panel = self.crear_panel()
-        pagina.append(self.panel)
-        pagina.append(etiqueta("ACTUALIZACIONES", "seccion", margin_top=12))
-        pagina.append(Actualizaciones())
+        self.actualizaciones = Actualizaciones()
+        self.construir()
 
         self.energia = Energia(self.mostrar_energia, self.avisar)
         self.refrescar()
         self.temporizador = GLib.timeout_add_seconds(2, self.refrescar)
         self.connect("close-request", self.al_cerrar)
 
+    @property
+    def cristal(self):
+        return self.estilo == "cristal"
+
+    def construir(self):
+        """Monta la página con las piezas del estilo elegido. Todos hacen lo mismo."""
+        if self.actualizaciones.get_parent():
+            self.actualizaciones.get_parent().remove(self.actualizaciones)
+        self.fondo.set_visible(self.cristal)
+        self.difuminado.activo = self.cristal
+        self.cabecera.set_show_title(not self.cristal)
+
+        pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8,
+                         margin_bottom=24, margin_start=24, margin_end=24)
+
+        def seccion(titulo, *piezas):
+            pagina.append(etiqueta(titulo if self.cristal else titulo.upper(), "seccion",
+                                   margin_top=12))
+            for pieza in piezas:
+                pagina.append(pieza)
+
+        opciones = Segmentado if self.cristal else Opciones
+        self.opciones_energia = opciones(ENERGIA, lambda perfil: self.energia.poner(perfil))
+        self.opciones_ventilador = opciones(VENTILADORES, self.al_elegir_modo)
+        self.panel = self.crear_panel()
+        estilos = opciones(ESTILOS, self.al_elegir_estilo)
+        estilos.marcar(self.estilo)
+
+        if self.cristal:
+            pagina.append(etiqueta("Rendimiento", "titulo-grande"))
+        pagina.append(self.crear_lecturas())
+        seccion("Modo de energía", self.opciones_energia, self.crear_turbo())
+        seccion("Ventiladores", self.opciones_ventilador, self.panel)
+        seccion("Apariencia", estilos)
+        seccion("Actualizaciones", self.actualizaciones)
+        self.desplazable.set_child(pagina)
+
+    def al_elegir_estilo(self, estilo):
+        guardar_estilo(estilo)
+        # Fuera de la señal del botón, que desaparece al montar la página de nuevo.
+        GLib.idle_add(self.cambiar_estilo, estilo)
+
+    def cambiar_estilo(self, estilo):
+        self.estilo = estilo
+        self.get_application().poner_estilo(estilo)
+        self.construir()
+        self.mostrar_energia(self.perfil)
+        if self.estado:
+            self.mostrar(self.estado)
+
     def crear_lecturas(self):
-        fila = Gtk.Box(spacing=12, homogeneous=True)
+        fila = Gtk.Box(spacing=12, homogeneous=True,
+                       css_classes=["panel"] if self.cristal else [])
+        pieza = Medidor if self.cristal else Lectura
         self.lecturas = {}
         for clave, nombre in (("cpu", "CPU"), ("gpu", "Gráfica"),
                               ("fan1", "Ventilador CPU"), ("fan2", "Ventilador gráfica")):
-            self.lecturas[clave] = Lectura(nombre)
+            self.lecturas[clave] = pieza(nombre, clave in ("cpu", "gpu"))
             fila.append(self.lecturas[clave])
         return fila
 
@@ -318,7 +394,7 @@ class Ventana(Adw.ApplicationWindow):
             cabecera.append(boton)
         panel.append(cabecera)
 
-        self.curva = Curva()
+        self.curva = Curva("#0a84ff", "#ffffff") if self.cristal else Curva("#ff3b4e", "#17171c")
         self.curva.connect("cambiada", self.al_cambiar_curva)
         panel.append(self.curva)
         self.nota = etiqueta("", "nota", wrap=True)
@@ -399,13 +475,15 @@ class Ventana(Adw.ApplicationWindow):
         self.fila_turbo.set_sensitive(False)
         self.panel.set_sensitive(False)
         for lectura in self.lecturas.values():
-            lectura.valor.set_label("–")
+            lectura.poner(None)
 
     def mostrar_energia(self, perfil):
+        self.perfil = perfil
         self.opciones_energia.set_sensitive(perfil is not None)
         self.opciones_energia.marcar(perfil)
 
     def mostrar(self, estado):
+        self.estado = estado
         self.aviso.set_title("Este equipo no permite controlar los ventiladores")
         self.aviso.set_revealed(not estado["compatible"])
         self.opciones_ventilador.set_sensitive(estado["compatible"])
@@ -413,10 +491,11 @@ class Ventana(Adw.ApplicationWindow):
 
         cpu, gpu = estado["cpu"], estado["gpu"]
         self.temperaturas = {"cpu": cpu, "gpu": gpu}
-        self.lecturas["cpu"].valor.set_label("–" if cpu is None else f"{cpu} °C")
-        self.lecturas["gpu"].valor.set_label("En reposo" if gpu is None else f"{gpu} °C")
+        self.lecturas["cpu"].poner(cpu)
+        self.lecturas["gpu"].poner(gpu, "En reposo")
         for clave, rpm in zip(("fan1", "fan2"), estado["rpm"]):
-            self.lecturas[clave].valor.set_label("–" if rpm is None else f"{rpm} rpm")
+            self.lecturas[clave].poner(rpm)
+        self.fondo.poner(max((t for t in (cpu, gpu) if t is not None), default=None))
 
         self.fila_turbo.set_sensitive(estado["turbo_disponible"])
         self.poniendo_turbo = True
@@ -451,10 +530,14 @@ class Aplicacion(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         self.get_style_manager().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
-        estilo = Gtk.CssProvider()
-        estilo.load_from_path(str(Path(__file__).with_name("estilo.css")))
+        self.hoja = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            Gdk.Display.get_default(), self.hoja, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.poner_estilo(cargar_estilo())
+
+    def poner_estilo(self, estilo):
+        self.estilo = estilo
+        self.hoja.load_from_path(str(CARPETA / f"{estilo}.css"))
 
     def do_activate(self):
         ventana = self.get_active_window() or Ventana(application=self)

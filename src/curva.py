@@ -18,16 +18,16 @@ def color(texto, alfa=1.0):
     return rgba
 
 
-ROJO, ROJO_SUAVE = color("#ff3b4e"), color("#ff3b4e", 0.16)
 REJILLA, TEXTO, BLANCO = color("#ffffff", 0.08), color("#ffffff", 0.6), color("#ffffff")
-FONDO = color("#17171c")
 
 
 class Curva(Gtk.Widget):
     __gsignals__ = {"cambiada": (GObject.SignalFlags.RUN_FIRST, None, ())}
 
-    def __init__(self):
+    def __init__(self, acento, fondo):
         super().__init__(hexpand=True, height_request=260, focusable=True)
+        self.acento, self.acento_suave = color(acento), color(acento, 0.2)
+        self.fondo = color(fondo)
         self.temperaturas = [40, 50, 60, 70, 80, 90]
         self.valores = [30] * 6
         self.minimo = 25
@@ -76,8 +76,17 @@ class Curva(Gtk.Widget):
             min(v, valor) if i < self.punto else max(v, valor) if i > self.punto else valor
             for i, v in enumerate(self.valores)])
 
-    def al_empezar(self, _gesto, x, y):
+    def tomar_foco(self):
+        """Sin que la página se desplace: movería el punto bajo el ratón."""
+        visor = self.get_ancestor(Gtk.Viewport)
+        if visor:
+            visor.set_scroll_to_focus(False)
         self.grab_focus()
+        if visor:
+            visor.set_scroll_to_focus(True)
+
+    def al_empezar(self, _gesto, x, y):
+        self.tomar_foco()
         self.punto = min(range(len(self.valores)),
                          key=lambda i: abs(self.x(self.temperaturas[i]) - x))
         self.arrastrando = True
@@ -149,8 +158,8 @@ class Curva(Gtk.Widget):
             area.line_to(*punto)
         area.line_to(derecha, base)
         area.close()
-        lienzo.append_fill(area.to_path(), Gsk.FillRule.WINDING, ROJO_SUAVE)
-        self.linea(lienzo, completa, ROJO, 3)
+        lienzo.append_fill(area.to_path(), Gsk.FillRule.WINDING, self.acento_suave)
+        self.linea(lienzo, completa, self.acento, 3)
 
         if self.actual is not None:
             x = self.x(max(TEMP_MIN, min(TEMP_MAX, self.actual)))
@@ -159,8 +168,8 @@ class Curva(Gtk.Widget):
 
         for i, (x, y) in enumerate(puntos):
             elegido = i == self.punto and (self.arrastrando or self.has_focus())
-            self.circulo(lienzo, x, y, 10 if elegido else 8, BLANCO if elegido else ROJO)
-            self.circulo(lienzo, x, y, 5, ROJO if elegido else FONDO)
+            self.circulo(lienzo, x, y, 10 if elegido else 8, BLANCO if elegido else self.acento)
+            self.circulo(lienzo, x, y, 5, self.acento if elegido else self.fondo)
             if elegido:
                 self.escribir(lienzo, f"{self.valores[i]} %", x,
                               y - 20 if y > ARRIBA + 24 else y + 20, BLANCO)

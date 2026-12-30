@@ -1,0 +1,33 @@
+window { background: #000000; color: #ffffff; }
+headerbar { background: transparent; box-shadow: none; }
+.titulo-grande { font-size: 30px; font-weight: 800; letter-spacing: -0.6px; }
+.seccion { font-size: 13px; font-weight: 600; color: rgba(255, 255, 255, 0.68); padding-left: 6px; }
+.panel {
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 24px; padding: 18px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+.medida { font-size: 27px; font-weight: 700; letter-spacing: -0.6px; font-feature-settings: "tnum"; }
+.medida.reposo { font-size: 15px; font-weight: 600; letter-spacing: 0; }
+.unidad { font-size: 12px; color: rgba(255, 255, 255, 0.7); margin-top: -3px; }
+.pie-medidor { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.8); }
+.segmentado {
+  background: rgba(255, 255, 255, 0.08); border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12); min-height: 40px;
+}
+button.segmento, button.segmento:checked, button.segmento:hover {
+  background: transparent; box-shadow: none; border-radius: 999px;
+  color: #ffffff; font-size: 14px; font-weight: 500;
+}
+button.segmento:checked { font-weight: 700; }
+button.pestana { border-radius: 999px; background: transparent; color: rgba(255, 255, 255, 0.75); box-shadow: none; padding: 4px 16px; }
+button.pestana:checked { background: rgba(255, 255, 255, 0.2); color: #ffffff; }
+button.preajuste { border-radius: 999px; background: rgba(255, 255, 255, 0.12); color: #ffffff; box-shadow: none; padding: 4px 16px; }
+button.preajuste:hover { background: rgba(255, 255, 255, 0.2); }
+.titulo-fila { font-size: 15px; font-weight: 600; }
+.nota { font-size: 12px; color: rgba(255, 255, 255, 0.72); }
+switch { background: rgba(255, 255, 255, 0.2); }
+switch:checked { background: #34c759; }
+switch slider { background: #ffffff; }
+toolbarview > .top-bar, toolbarview.undershoot-top scrolledwindow > undershoot.top { background: none; box-shadow: none; }
