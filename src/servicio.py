@@ -18,7 +18,7 @@ RUTA_CONFIG = os.environ.get("OMEN_CONFIG", "/var/lib/omen-ventiladores/config.j
 GRUPO = "wheel"
 
 INTERVALO = 2
-REENVIO = 30  # El firmware suelta el modo manual a los 120 s sin órdenes.
+REENVIO = 15  # El firmware suelta el modo manual a los 120 s sin órdenes.
 PWM_MAXIMO, PWM_AUTO = "0", "2"
 MODOS = ("auto", "manual", "maximo")
 
@@ -27,6 +27,9 @@ VELOCIDAD_MINIMA = 25  # Porcentaje. Por debajo podrían pararse.
 RPM_MAXIMAS = (55, 57)  # Centenares de rpm de cada ventilador.
 CRITICA_CPU, CRITICA_GPU = 92, 85  # A partir de aquí, al máximo diga lo que diga la curva.
 SUBE_SIN_MODULO, BAJA_SIN_MODULO = 80, 55
+RPM_PARADO, CICLOS_PARADO = 500, 3  # Por debajo de esas rpm durante 3 ciclos, está parado.
+CALIENTE, SEGUNDOS_RESCATE = 70, 60
+SUBIDA_SUELO, SUELO_MAXIMO = 10, 60
 
 POR_DEFECTO = {
     "modo": "auto",
@@ -207,6 +210,10 @@ class Servicio:
         self.cpu = self.gpu = None
         self.suave_cpu = self.suave_gpu = None
         self.perfil = None
+        self.rpm = [None, None]
+        self.parado = 0
+        self.suelo = VELOCIDAD_MINIMA
+        self.rescate_hasta = 0.0
         self.dormido = self.tiempo_dormido()
 
     @staticmethod
@@ -217,6 +224,9 @@ class Servicio:
         self.cpu, self.gpu = temperatura_cpu(), temperatura_gpu()
         self.suave_cpu = suavizar(self.suave_cpu, self.cpu)
         self.suave_gpu = suavizar(self.suave_gpu, self.gpu)
+        self.rpm = leer_rpm()
+        hay_parado = any(v is not None and v < RPM_PARADO for v in self.rpm)
+        self.parado = self.parado + 1 if hay_parado else 0
 
     def comprobar_cambios_externos(self):
         """Suspender o cambiar el modo de energía puede deshacer lo aplicado."""
@@ -231,6 +241,27 @@ class Servicio:
         limite = BAJA_SIN_MODULO if self.aplicado == "maximo" else SUBE_SIN_MODULO
         return "maximo" if max(decision) >= limite else "auto"
 
+    def proteger(self, decision, ahora):
+        """Reacciona si un ventilador se para cuando no debería.
+
+        En manual sube la velocidad mínima, por si el firmware no admite una tan
+        baja. Con el equipo caliente, en cualquier modo, pone el máximo.
+        """
+        caliente = max(self.cpu or 0, self.gpu or 0) >= CALIENTE
+        manual = isinstance(decision, tuple)
+        if self.parado >= CICLOS_PARADO and (caliente or manual):
+            print(f"AVISO: ventilador parado. rpm {self.rpm}, CPU {self.cpu} °C, "
+                  f"GPU {self.gpu} °C, pedido {self.aplicado}", flush=True)
+            self.parado = 0
+            self.enviado = float("-inf")
+            if manual:
+                self.suelo = min(self.suelo + SUBIDA_SUELO, SUELO_MAXIMO)
+            if caliente:
+                self.rescate_hasta = ahora + SEGUNDOS_RESCATE
+        if ahora < self.rescate_hasta:
+            return "maximo"
+        return tuple(max(v, self.suelo) for v in decision) if manual else decision
+
     def aplicar(self):
         self.comprobar_cambios_externos()
         decision = decidir(self.config, self.cpu, self.gpu, self.suave_cpu, self.suave_gpu)
@@ -238,6 +269,7 @@ class Servicio:
             decision = self.sin_modulo(decision)
 
         ahora = time.monotonic()
+        decision = self.proteger(decision, ahora)
         antes = self.aplicado
         # Los modos fijos no caducan; la curva se reenvía para que el firmware no la suelte.
         caduca = REENVIO if isinstance(decision, tuple) else float("inf")
@@ -269,7 +301,7 @@ class Servicio:
             "velocidad_minima": VELOCIDAD_MINIMA,
             "cpu": self.cpu,
             "gpu": self.gpu,
-            "rpm": leer_rpm(),
+            "rpm": self.rpm,
             "aplicado": self.aplicado,
             "compatible": carpeta_hp() is not None,
             "modulo": ruta_objetivo() is not None,

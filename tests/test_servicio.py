@@ -148,6 +148,28 @@ class ServicioReal(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("2", "auto"))
 
+    def test_parado_en_frio_sube_el_minimo(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "manual", "curva_cpu": [25] * 6, "curva_gpu": [25] * 6}})
+        (self.hp / "fan1_input").write_text("0")
+        time.sleep(7)
+        self.assertEqual((self.modulo.read_text(), self.pwm()), ("19 20", "2"))
+
+    def test_parado_en_caliente_va_al_maximo(self):
+        self.crear_modulo()
+        for modo in ("auto", "manual"):
+            self.pedir({"cambios": {"modo": modo}})
+            (self.hp / "fan2_input").write_text("0")
+            self.temperatura.write_text("75000")
+            time.sleep(7)
+            self.assertEqual(self.pwm(), "0", modo)
+
+    def test_parado_en_auto_y_frio_es_normal(self):
+        self.pedir({"cambios": {"modo": "auto"}})
+        (self.hp / "fan1_input").write_text("0")
+        time.sleep(7)
+        self.assertEqual(self.pwm(), "2")
+
     def test_sin_modulo_alterna(self):
         self.assertFalse(self.pedir({})["modulo"])
         self.assertEqual(self.pwm(), "2")

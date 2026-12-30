@@ -308,7 +308,7 @@ class Ventana(Adw.ApplicationWindow):
             self.nota.set_label("Las velocidades intermedias no están disponibles ahora mismo. "
                                 "La curva solo alterna entre automático y máximo.")
         elif estado["aplicado"] == "maximo":
-            self.nota.set_label("Temperatura muy alta: ventiladores al máximo para proteger el equipo.")
+            self.nota.set_label("Protección activa: ventiladores al máximo hasta que se enfríe.")
         else:
             self.nota.set_label("Arrastra los puntos. La línea discontinua es la temperatura actual.")
 

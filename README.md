@@ -14,6 +14,7 @@ Aplicación para controlar con clics los ventiladores de un HP Omen 16-c0xxx (pl
 ## Protecciones
 
 - A 92 °C en la CPU u 85 °C en la gráfica, los ventiladores van al máximo aunque la curva diga otra cosa.
+- Si un ventilador se para con el equipo a 70 °C o más, van al máximo durante al menos un minuto. Si se para en manual, además sube la velocidad mínima.
 - La curva no baja del 25 % ni puede descender al subir la temperatura.
 - Si no se puede leer la CPU, o el servicio se detiene, el control vuelve a la BIOS. Tras salir del modo manual puede tardar hasta 2 minutos en notarse.
 
