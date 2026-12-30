@@ -2,7 +2,11 @@
 
 Aplicación para controlar con clics los ventiladores de un HP Omen 16-c0xxx (placa 8912) en Bazzite con GNOME.
 
-![Ventana principal](datos/captura.png)
+| Cristal | Omen |
+| --- | --- |
+| ![Estilo Cristal](datos/captura-cristal.png) | ![Estilo Omen](datos/captura-omen.png) |
+
+El estilo se elige en **Apariencia** y los dos tienen las mismas funciones. En Cristal, las luces del fondo van del azul al rojo según la temperatura.
 
 ## Qué hace
 
@@ -45,7 +49,7 @@ sudo bash desinstalar.sh
 
 - `src/servicio.py`: servicio de systemd. Lee las temperaturas, decide y escribe en `pwm1_enable`. Al pararse devuelve el control a la BIOS.
 - `modulo/`: módulo del kernel que permite velocidades intermedias en la placa 8912, porque `hp-wmi` solo ofrece automático y máximo en ella. Se compila en un contenedor y se vuelve a compilar solo cuando cambia el kernel. Requiere Secure Boot desactivado. Si no está disponible, la curva alterna entre automático y máximo.
-- `src/app.py` y `src/curva.py`: ventana en GTK 4 y libadwaita. Habla con el servicio por un socket local al que solo acceden los administradores (grupo `wheel`), así que no pide contraseña.
+- `src/app.py`, `src/curva.py` y `src/cristal.py`: ventana en GTK 4 y libadwaita. Habla con el servicio por un socket local al que solo acceden los administradores (grupo `wheel`), así que no pide contraseña.
 
 Si la gráfica está dormida no se consulta, para no despertarla ni gastar batería.
 
