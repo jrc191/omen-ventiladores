@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Omen Ventiladores
+Comment=Controla los ventiladores del HP Omen
+Exec=/usr/bin/python3 /usr/local/lib/omen-ventiladores/app.py
+Icon=io.github.jrc191.OmenVentiladores
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=ventilador;temperatura;fan;omen;
+StartupWMClass=io.github.jrc191.OmenVentiladores
