@@ -7,6 +7,7 @@ Aplicación para controlar con clics los ventiladores de un HP Omen 16-c0xxx (pl
 ## Qué hace
 
 - **Modo de energía:** Eco, Equilibrado o Rendimiento. Es el mismo ajuste del menú rápido de GNOME.
+- **Turbo de la CPU:** al desactivarlo, el procesador no pasa de su frecuencia base. Equivale a bajar el «estado máximo del procesador» en Windows. Se recuerda al reiniciar.
 - **Ventiladores en Auto:** los controla la BIOS.
 - **Ventiladores en Manual:** siguen una curva propia para la CPU y otra para la gráfica. Los puntos se arrastran con el ratón o se mueven con las flechas.
 - **Ventiladores en Máximo:** siempre a tope, hasta que se cambie o se reinicie.
@@ -18,7 +19,7 @@ Aplicación para controlar con clics los ventiladores de un HP Omen 16-c0xxx (pl
 - La curva no baja del 25 % ni puede descender al subir la temperatura.
 - Si no se puede leer la CPU, o el servicio se detiene, el control vuelve a la BIOS. Tras salir del modo manual puede tardar hasta 2 minutos en notarse.
 
-## Instalar o actualizar
+## Instalar
 
 Descarga el proyecto, abre una terminal en su carpeta y ejecuta:
 
@@ -27,6 +28,12 @@ sudo bash instalar.sh
 ```
 
 Después aparece como **Omen Ventiladores** en el menú de aplicaciones. No añade paquetes al sistema ni modifica la imagen de Bazzite.
+
+## Actualizar desde la app
+
+Al abrirse, la app compara su versión con el archivo `VERSION` de la rama `main`. Si hay una nueva, el botón **Actualizar** la descarga y la instala tras pedir la contraseña. El repositorio tiene que ser público.
+
+Para publicar una versión basta con subir el número de `VERSION` y fusionar en `main`.
 
 ## Desinstalar
 

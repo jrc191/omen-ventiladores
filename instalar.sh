@@ -25,7 +25,7 @@ systemctl stop omen-ventiladores.service 2>/dev/null || true
 rm -f /usr/local/bin/omen-ventiladores /etc/omen-ventiladores.conf
 
 install -d "$LIB/modulo" "$APPS" "$ICONOS" "$ESTADO"
-install -m 644 src/servicio.py src/app.py src/curva.py src/estilo.css "$LIB/"
+install -m 644 src/servicio.py src/app.py src/curva.py src/estilo.css VERSION actualizar.sh "$LIB/"
 install -m 644 modulo/omen_ventiladores.c modulo/Kbuild modulo/cargar.sh "$LIB/modulo/"
 install -m 644 "datos/$ID.desktop" "$APPS/"
 install -m 644 "datos/$ID.svg" "$ICONOS/"

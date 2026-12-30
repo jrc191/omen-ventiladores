@@ -6,6 +6,9 @@ ID=io.github.jrc191.OmenVentiladores
 [[ $EUID -eq 0 ]] || { echo "Ejecútalo con sudo: sudo bash desinstalar.sh"; exit 1; }
 
 systemctl disable --now omen-ventiladores.service omen-ventiladores-modulo.service 2>/dev/null || true
+if [[ -e /sys/devices/system/cpu/cpufreq/boost ]]; then
+    echo 1 > /sys/devices/system/cpu/cpufreq/boost || true
+fi
 if [[ -d /sys/module/omen_ventiladores ]]; then
     rmmod omen_ventiladores || true
 fi

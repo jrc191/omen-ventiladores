@@ -4,7 +4,11 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import gi
@@ -17,6 +21,9 @@ from curva import Curva  # noqa: E402
 
 ID_APP = "io.github.jrc191.OmenVentiladores"
 RUTA_SOCKET = os.environ.get("OMEN_SOCKET", "/run/omen-ventiladores/control.sock")
+CARPETA = Path(__file__).resolve().parent
+URL_VERSION = os.environ.get(
+    "OMEN_URL_VERSION", "https://raw.githubusercontent.com/jrc191/omen-ventiladores/main/VERSION")
 
 ENERGIA = (
     ("power-saver", "Eco", "Menos consumo y ruido"),
@@ -42,6 +49,22 @@ def pedir(peticion):
         conexion.sendall(json.dumps(peticion).encode() + b"\n")
         with conexion.makefile("rb") as entrada:
             return json.loads(entrada.readline())
+
+
+def version_instalada():
+    try:
+        return (CARPETA / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0"
+
+
+def version_publicada():
+    with urllib.request.urlopen(URL_VERSION, timeout=10) as respuesta:
+        return respuesta.read(32).decode("ascii").strip()
+
+
+def numeros(version):
+    return tuple(int(n) for n in version.split("."))
 
 
 def etiqueta(texto, clase, **kwargs):
@@ -129,6 +152,86 @@ class Energia:
             self.avisar()
 
 
+class Actualizaciones(Gtk.Box):
+    """Busca versiones nuevas en GitHub y las instala con permiso del usuario."""
+
+    def __init__(self):
+        super().__init__(spacing=12, css_classes=["panel"])
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
+                         valign=Gtk.Align.CENTER)
+        textos.append(etiqueta(f"Versión {version_instalada()}", "titulo-fila"))
+        self.detalle = etiqueta("", "nota", wrap=True)
+        textos.append(self.detalle)
+        self.append(textos)
+        self.espera = Gtk.Spinner(valign=Gtk.Align.CENTER)
+        self.append(self.espera)
+        self.boton = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["preajuste"])
+        self.boton.connect("clicked", lambda *_: self.accion())
+        self.append(self.boton)
+        self.buscar()
+
+    def poner(self, detalle, boton, accion):
+        self.detalle.set_label(detalle)
+        self.boton.set_label(boton)
+        self.accion = accion
+        self.boton.set_sensitive(accion is not None)
+        self.espera.set_spinning(accion is None)
+
+    def en_segundo_plano(self, tarea, al_acabar):
+        def trabajo():
+            try:
+                resultado = tarea()
+            except (OSError, ValueError) as error:
+                resultado = error
+            GLib.idle_add(al_acabar, resultado)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def buscar(self):
+        self.poner("Buscando actualizaciones…", "Buscar", None)
+        self.en_segundo_plano(self.hay_nueva, self.al_buscar)
+
+    @staticmethod
+    def hay_nueva():
+        publicada = version_publicada()
+        return publicada if numeros(publicada) > numeros(version_instalada()) else None
+
+    def al_buscar(self, resultado):
+        if isinstance(resultado, urllib.error.HTTPError) and resultado.code == 404:
+            self.poner("No se puede leer el repositorio. ¿Sigue siendo privado?",
+                       "Reintentar", self.buscar)
+        elif isinstance(resultado, Exception):
+            self.poner("No se pudo comprobar. Revisa la conexión", "Reintentar", self.buscar)
+        elif resultado:
+            self.poner(f"Hay una versión nueva: {resultado}", "Actualizar", self.actualizar)
+        else:
+            self.poner("Tienes la última versión", "Buscar", self.buscar)
+
+    def actualizar(self):
+        self.poner("Actualizando. Puede tardar unos minutos…", "Actualizar", None)
+        self.en_segundo_plano(
+            lambda: subprocess.run(["pkexec", "/usr/bin/bash", str(CARPETA / "actualizar.sh")],
+                                   capture_output=True, text=True, check=False),
+            self.al_actualizar)
+
+    def al_actualizar(self, resultado):
+        if isinstance(resultado, Exception):
+            self.poner("No se pudo iniciar la actualización", "Reintentar", self.actualizar)
+        elif resultado.returncode == 0:
+            self.poner("Actualización instalada", "Reabrir la app", self.reabrir)
+        elif resultado.returncode in (126, 127):
+            self.poner("Actualización cancelada", "Actualizar", self.actualizar)
+        else:
+            print(resultado.stdout, resultado.stderr, file=sys.stderr)
+            lineas = (resultado.stdout + resultado.stderr).strip().splitlines()
+            self.poner(f"No se pudo actualizar: {lineas[-1] if lineas else 'error desconocido'}",
+                       "Reintentar", self.actualizar)
+
+    @staticmethod
+    def reabrir():
+        os.execv(sys.executable, [sys.executable, str(CARPETA / "app.py")])
+
+
 class Ventana(Adw.ApplicationWindow):
     def __init__(self, **kwargs):
         super().__init__(title="Omen Ventiladores", default_width=860,
@@ -155,11 +258,14 @@ class Ventana(Adw.ApplicationWindow):
         pagina.append(etiqueta("MODO DE ENERGÍA", "seccion", margin_top=12))
         self.opciones_energia = Opciones(ENERGIA, lambda perfil: self.energia.poner(perfil))
         pagina.append(self.opciones_energia)
+        pagina.append(self.crear_turbo())
         pagina.append(etiqueta("VENTILADORES", "seccion", margin_top=12))
         self.opciones_ventilador = Opciones(VENTILADORES, self.al_elegir_modo)
         pagina.append(self.opciones_ventilador)
         self.panel = self.crear_panel()
         pagina.append(self.panel)
+        pagina.append(etiqueta("ACTUALIZACIONES", "seccion", margin_top=12))
+        pagina.append(Actualizaciones())
 
         self.energia = Energia(self.mostrar_energia, self.avisar)
         self.refrescar()
@@ -174,6 +280,25 @@ class Ventana(Adw.ApplicationWindow):
             self.lecturas[clave] = Lectura(nombre)
             fila.append(self.lecturas[clave])
         return fila
+
+    def crear_turbo(self):
+        self.fila_turbo = Gtk.Box(spacing=12, css_classes=["panel"])
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        textos.append(etiqueta("Turbo de la CPU", "titulo-fila"))
+        textos.append(etiqueta(
+            "Desactívalo para bajar temperatura y ruido a cambio de algo de potencia",
+            "nota", wrap=True))
+        self.fila_turbo.append(textos)
+        self.turbo = Gtk.Switch(valign=Gtk.Align.CENTER, active=True)
+        self.turbo.update_property([Gtk.AccessibleProperty.LABEL], ["Turbo de la CPU"])
+        self.poniendo_turbo = False
+        self.turbo.connect("notify::active", self.al_cambiar_turbo)
+        self.fila_turbo.append(self.turbo)
+        return self.fila_turbo
+
+    def al_cambiar_turbo(self, *_):
+        if not self.poniendo_turbo:
+            self.enviar({"cambios": {"turbo": self.turbo.get_active()}})
 
     def crear_panel(self):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -271,6 +396,7 @@ class Ventana(Adw.ApplicationWindow):
         self.aviso.set_title(texto)
         self.aviso.set_revealed(True)
         self.opciones_ventilador.set_sensitive(False)
+        self.fila_turbo.set_sensitive(False)
         self.panel.set_sensitive(False)
         for lectura in self.lecturas.values():
             lectura.valor.set_label("–")
@@ -291,6 +417,11 @@ class Ventana(Adw.ApplicationWindow):
         self.lecturas["gpu"].valor.set_label("En reposo" if gpu is None else f"{gpu} °C")
         for clave, rpm in zip(("fan1", "fan2"), estado["rpm"]):
             self.lecturas[clave].valor.set_label("–" if rpm is None else f"{rpm} rpm")
+
+        self.fila_turbo.set_sensitive(estado["turbo_disponible"])
+        self.poniendo_turbo = True
+        self.turbo.set_active(estado["config"]["turbo"])
+        self.poniendo_turbo = False
 
         modo = estado["config"]["modo"]
         self.opciones_ventilador.marcar(modo)

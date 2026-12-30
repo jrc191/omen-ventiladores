@@ -33,6 +33,7 @@ SUBIDA_SUELO, SUELO_MAXIMO = 10, 60
 
 POR_DEFECTO = {
     "modo": "auto",
+    "turbo": True,
     "curva_cpu": [30, 35, 45, 60, 80, 100],
     "curva_gpu": [30, 35, 45, 65, 90, 100],
 }
@@ -50,6 +51,8 @@ def validar(config):
     """Devuelve una configuración completa y correcta o lanza ValueError."""
     if config.get("modo") not in MODOS:
         raise ValueError("Modo desconocido")
+    if type(config.get("turbo")) is not bool:
+        raise ValueError("El turbo solo puede estar activado o desactivado")
     for clave in ("curva_cpu", "curva_gpu"):
         curva = config.get(clave)
         if not isinstance(curva, list) or len(curva) != len(TEMPERATURAS):
@@ -99,6 +102,25 @@ def escribir_pwm(valor):
     except OSError as error:
         print(f"No se pudo escribir en pwm1_enable: {error}", flush=True)
         return False
+
+
+def rutas_turbo():
+    general = f"{SYS}/devices/system/cpu/cpufreq/boost"
+    if os.path.exists(general):
+        return [general]
+    return glob.glob(f"{SYS}/devices/system/cpu/cpufreq/policy*/boost")
+
+
+def escribir_turbo(activo):
+    valor = "1" if activo else "0"
+    for ruta in rutas_turbo():
+        if leer(ruta) == valor:
+            continue
+        try:
+            with open(ruta, "w", encoding="utf-8") as f:
+                f.write(valor)
+        except OSError as error:
+            print(f"No se pudo cambiar el turbo: {error}", flush=True)
 
 
 def ruta_objetivo():
@@ -264,6 +286,9 @@ class Servicio:
 
     def aplicar(self):
         self.comprobar_cambios_externos()
+        # Activado no se impone: el modo Eco del sistema puede quitarlo por su cuenta.
+        if not self.config["turbo"]:
+            escribir_turbo(False)
         decision = decidir(self.config, self.cpu, self.gpu, self.suave_cpu, self.suave_gpu)
         if isinstance(decision, tuple) and ruta_objetivo() is None:
             decision = self.sin_modulo(decision)
@@ -304,6 +329,7 @@ class Servicio:
             "rpm": self.rpm,
             "aplicado": self.aplicado,
             "compatible": carpeta_hp() is not None,
+            "turbo_disponible": bool(rutas_turbo()),
             "modulo": ruta_objetivo() is not None,
         }
 
@@ -318,6 +344,8 @@ class Servicio:
             guardar_config(nueva)
             if nueva["modo"] != self.config["modo"]:
                 self.aplicado = None  # El modo nuevo decide desde cero, sin esperas.
+            if nueva["turbo"] and not self.config["turbo"]:
+                escribir_turbo(True)
             self.config = nueva
             self.aplicar()
         return self.estado()
