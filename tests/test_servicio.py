@@ -148,6 +148,20 @@ class ServicioReal(unittest.TestCase):
         time.sleep(2.5)
         self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("2", "auto"))
 
+    def test_turbo(self):
+        self.assertFalse(self.pedir({})["turbo_disponible"])
+        turbo = self.hp.parents[3] / "system/cpu/cpufreq/boost"
+        turbo.parent.mkdir(parents=True)
+        turbo.write_text("1")
+        self.assertTrue(self.pedir({"cambios": {"turbo": False}})["turbo_disponible"])
+        self.assertEqual(turbo.read_text(), "0")
+        turbo.write_text("1")  # Otro programa lo reactiva.
+        time.sleep(2.5)
+        self.assertEqual(turbo.read_text(), "0")
+        self.pedir({"cambios": {"turbo": True}})
+        self.assertEqual(turbo.read_text(), "1")
+        self.assertFalse(self.pedir({"cambios": {"turbo": 1}})["ok"])
+
     def test_parado_en_frio_sube_el_minimo(self):
         self.crear_modulo()
         self.pedir({"cambios": {"modo": "manual", "curva_cpu": [25] * 6, "curva_gpu": [25] * 6}})
