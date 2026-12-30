@@ -16,33 +16,46 @@ import servicio  # noqa: E402
 CONFIG = dict(servicio.POR_DEFECTO)
 
 
+class Curva(unittest.TestCase):
+    def test_interpola_y_respeta_extremos(self):
+        curva = [30, 40, 50, 60, 80, 100]
+        for temperatura, esperado in ((None, 30), (20, 30), (40, 30), (45, 35), (85, 90), (99, 100)):
+            self.assertEqual(servicio.velocidad(curva, temperatura), esperado)
+
+    def test_suavizar(self):
+        self.assertEqual(servicio.suavizar(None, 60), 60)
+        self.assertEqual(servicio.suavizar(60, 80), 70)
+        self.assertEqual(servicio.suavizar(80, 50), 79)
+        self.assertIsNone(servicio.suavizar(80, None))
+
+
 class Decidir(unittest.TestCase):
-    def prueba(self, esperado, cpu, gpu, maximo=False, segundos=0, **cambios):
-        self.assertIs(servicio.decidir({**CONFIG, **cambios}, cpu, gpu, maximo, segundos), esperado)
+    def prueba(self, esperado, cpu, gpu, modo="manual"):
+        self.assertEqual(servicio.decidir({**CONFIG, "modo": modo}, cpu, gpu, cpu, gpu), esperado)
 
-    def test_inteligente(self):
-        self.prueba(False, 84, None)
-        self.prueba(True, 85, None)
-        self.prueba(True, 50, 78)
-        self.prueba(True, 75, None, maximo=True, segundos=100)
-        self.prueba(True, 60, 50, maximo=True, segundos=10)
-        self.prueba(True, 60, 70, maximo=True, segundos=100)
-        self.prueba(False, 60, 50, maximo=True, segundos=45)
+    def test_manual(self):
+        self.prueba((45, 30), 60, None)
+        self.prueba((30, 65), 40, 70)
 
-    def test_sin_sensor_manda_la_bios(self):
-        self.prueba(False, None, 90, maximo=True)
+    def test_protecciones(self):
+        self.prueba("auto", None, 90)
+        self.prueba("maximo", 92, None)
+        self.prueba("maximo", 50, 85)
 
     def test_modos_fijos(self):
-        self.prueba(False, 99, 99, modo="auto")
-        self.prueba(True, 30, None, modo="maximo")
+        self.prueba("auto", 99, 99, "auto")
+        self.prueba("maximo", 30, None, "maximo")
 
 
 class Validar(unittest.TestCase):
     def test_rechaza_valores_malos(self):
-        for cambios in ({"modo": "x"}, {"sube_cpu": 120}, {"sube_cpu": "85"},
-                        {"sube_cpu": True}, {"sube_cpu": 72}):
-            with self.assertRaises(ValueError, msg=cambios):
-                servicio.validar({**CONFIG, **cambios})
+        bien = [30, 40, 50, 60, 80, 100]
+        for curva in (bien[:5], [0] + bien[1:], bien[:5] + [101], [30, 60, 50, 60, 80, 100],
+                      ["30"] + bien[1:], [30.0] + bien[1:], None, 5):
+            with self.assertRaises(ValueError, msg=curva):
+                servicio.validar({**CONFIG, "curva_cpu": curva})
+        with self.assertRaises(ValueError):
+            servicio.validar({**CONFIG, "modo": "x"})
 
 
 class ServicioReal(unittest.TestCase):
@@ -59,7 +72,13 @@ class ServicioReal(unittest.TestCase):
         (self.hp / "fan2_input").write_text("2211")
         (cpu / "name").write_text("k10temp")
         (cpu / "temp1_input").write_text("55000")
+        self.perfil = raiz / "sys/firmware/acpi/platform_profile"
+        self.perfil.parent.mkdir(parents=True)
+        self.perfil.write_text("balanced")
+        self.temperatura = cpu / "temp1_input"
+        self.modulo = raiz / "sys/devices/platform/omen_ventiladores/objetivo"
         self.config = raiz / "config.json"
+        self.config.write_text('{"modo": "inteligente", "sube_cpu": 85}')
         self.socket = str(raiz / "s.sock")
         self.proceso = subprocess.Popen(
             [sys.executable, str(SRC / "servicio.py")], stdout=subprocess.DEVNULL,
@@ -86,24 +105,58 @@ class ServicioReal(unittest.TestCase):
     def pwm(self):
         return (self.hp / "pwm1_enable").read_text()
 
-    def test_ciclo_completo(self):
+    def crear_modulo(self):
+        self.modulo.parent.mkdir(parents=True)
+        self.modulo.write_text("0 0")
+
+    def test_modos(self):
+        self.crear_modulo()
         estado = self.pedir({})
         self.assertEqual((estado["cpu"], estado["gpu"], estado["rpm"]), (55, None, [2398, 2211]))
-        self.assertTrue(self.pedir({"cambios": {"modo": "maximo"}})["al_maximo"])
-        self.assertEqual(self.pwm(), "0")
-        self.assertFalse(self.pedir({"cambios": {"modo": "inteligente"}})["al_maximo"])
-        self.assertEqual(self.pwm(), "2")
+        self.assertEqual(estado["config"]["modo"], "manual")  # Migrado de la versión anterior.
         self.pedir({"cambios": {"modo": "maximo"}})
-        self.pedir({"cambios": {"modo": "auto"}})
-        self.assertEqual(self.pwm(), "2")
-        self.pedir({"cambios": {"modo": "maximo", "sube_cpu": 90}})
-        self.assertEqual(json.loads(self.config.read_text())["sube_cpu"], 90)
+        self.assertEqual(self.pwm(), "0")
+        curva = [40, 40, 40, 60, 80, 100]
+        self.pedir({"cambios": {"modo": "manual", "curva_cpu": curva}})
+        self.assertEqual((self.pwm(), self.modulo.read_text()), ("2", "22 17"))
+        self.assertEqual(json.loads(self.config.read_text())["curva_cpu"], curva)
+        self.pedir({"cambios": {"modo": "maximo"}})
         self.parar()
         self.assertEqual(self.pwm(), "2")
 
+    def test_nunca_manda_cero(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "manual", "curva_cpu": [25] * 6, "curva_gpu": [25] * 6}})
+        self.pedir({"cambios": {"modo": "auto"}})
+        self.assertEqual(self.modulo.read_text(), "14 14")
+
+    def test_reenvia_al_cambiar_la_energia(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "auto"}})
+        self.pedir({"cambios": {"modo": "manual"}})
+        self.modulo.write_text("0 0")
+        self.perfil.write_text("performance")
+        time.sleep(2.5)
+        self.assertNotEqual(self.modulo.read_text(), "0 0")
+
+    def test_critica_y_sensor_perdido(self):
+        self.crear_modulo()
+        self.temperatura.write_text("95000")
+        time.sleep(2.5)
+        self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("0", "maximo"))
+        self.temperatura.unlink()
+        time.sleep(2.5)
+        self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("2", "auto"))
+
+    def test_sin_modulo_alterna(self):
+        self.assertFalse(self.pedir({})["modulo"])
+        self.assertEqual(self.pwm(), "2")
+        self.assertEqual(self.pedir({"cambios": {"curva_cpu": [90] * 6}})["aplicado"], "maximo")
+        self.assertEqual(self.pwm(), "0")
+
     def test_peticiones_malas_no_lo_tumban(self):
         for mala in (b"basura\n", b"[]\n", b"\n", b"\xff\n", {"cambios": {"otra": 1}},
-                     {"cambios": 3}, {"cambios": {"sube_cpu": 500}}, {"cambios": {"modo": []}}):
+                     {"cambios": 3}, {"cambios": {"curva_cpu": [0] * 6}}, {"cambios": {"modo": []}}):
             self.assertFalse(self.pedir(mala)["ok"], mala)
         self.assertTrue(self.pedir({})["ok"])
 

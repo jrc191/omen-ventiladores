@@ -1,0 +1,21 @@
+window { background: #0e0e11; color: #f2f2f4; }
+headerbar { background: #0e0e11; box-shadow: none; }
+.panel { background: #17171c; border-radius: 6px; padding: 18px; }
+.seccion { font-size: 12px; font-weight: 800; letter-spacing: 1.5px; color: #a5a5b0; }
+.lectura { background: #17171c; border-radius: 6px; border-left: 3px solid #ff3b4e; padding: 12px 16px; }
+.lectura .nombre { font-size: 12px; color: #a5a5b0; }
+.lectura .valor { font-size: 22px; font-weight: 700; }
+button.opcion {
+  background: #17171c; color: #f2f2f4; border-radius: 6px;
+  border: 2px solid #2a2a32; padding: 14px 16px; box-shadow: none;
+}
+button.opcion:hover { border-color: #6a2a34; }
+button.opcion:checked {
+  background: linear-gradient(135deg, #4a1220, #1d1519); border-color: #ff3b4e;
+}
+button.opcion .titulo { font-size: 16px; font-weight: 700; }
+button.opcion .detalle { font-size: 12px; color: #b5b5bf; }
+button.pestana { border-radius: 4px; background: transparent; color: #b5b5bf; box-shadow: none; }
+button.pestana:checked { background: #ff3b4e; color: #1a0508; }
+button.preajuste { border-radius: 4px; background: #26262e; color: #f2f2f4; }
+.nota { font-size: 12px; color: #a5a5b0; }

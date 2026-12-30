@@ -1,0 +1,13 @@
+[Unit]
+Description=Módulo de velocidad manual para los ventiladores HP Omen
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /usr/local/lib/omen-ventiladores/modulo/cargar.sh
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

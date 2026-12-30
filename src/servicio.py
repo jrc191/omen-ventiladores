@@ -17,23 +17,21 @@ RUTA_SOCKET = os.environ.get("OMEN_SOCKET", "/run/omen-ventiladores/control.sock
 RUTA_CONFIG = os.environ.get("OMEN_CONFIG", "/var/lib/omen-ventiladores/config.json")
 GRUPO = "wheel"
 
-INTERVALO = 3
+INTERVALO = 2
+REENVIO = 30  # El firmware suelta el modo manual a los 120 s sin órdenes.
 PWM_MAXIMO, PWM_AUTO = "0", "2"
-MODOS = ("auto", "inteligente", "maximo")
-LIMITES = {
-    "sube_cpu": (60, 95),
-    "baja_cpu": (40, 90),
-    "sube_gpu": (55, 87),
-    "baja_gpu": (40, 82),
-    "minimo": (10, 300),
-}
+MODOS = ("auto", "manual", "maximo")
+
+TEMPERATURAS = (40, 50, 60, 70, 80, 90)
+VELOCIDAD_MINIMA = 25  # Porcentaje. Por debajo podrían pararse.
+RPM_MAXIMAS = (55, 57)  # Centenares de rpm de cada ventilador.
+CRITICA_CPU, CRITICA_GPU = 92, 85  # A partir de aquí, al máximo diga lo que diga la curva.
+SUBE_SIN_MODULO, BAJA_SIN_MODULO = 80, 55
+
 POR_DEFECTO = {
-    "modo": "inteligente",
-    "sube_cpu": 85,
-    "baja_cpu": 70,
-    "sube_gpu": 78,
-    "baja_gpu": 65,
-    "minimo": 45,
+    "modo": "auto",
+    "curva_cpu": [30, 35, 45, 60, 80, 100],
+    "curva_gpu": [30, 35, 45, 65, 90, 100],
 }
 
 
@@ -49,25 +47,29 @@ def validar(config):
     """Devuelve una configuración completa y correcta o lanza ValueError."""
     if config.get("modo") not in MODOS:
         raise ValueError("Modo desconocido")
-    for clave, (minimo, maximo) in LIMITES.items():
-        valor = config.get(clave)
-        if type(valor) is not int or not minimo <= valor <= maximo:
-            raise ValueError(f"{clave} debe estar entre {minimo} y {maximo}")
-    for chip in ("cpu", "gpu"):
-        if config[f"sube_{chip}"] - config[f"baja_{chip}"] < 5:
-            raise ValueError("Tiene que haber al menos 5 °C entre subir y bajar")
+    for clave in ("curva_cpu", "curva_gpu"):
+        curva = config.get(clave)
+        if not isinstance(curva, list) or len(curva) != len(TEMPERATURAS):
+            raise ValueError(f"La curva necesita {len(TEMPERATURAS)} puntos")
+        if any(type(v) is not int or not VELOCIDAD_MINIMA <= v <= 100 for v in curva):
+            raise ValueError(f"La velocidad va de {VELOCIDAD_MINIMA} a 100 %")
+        if curva != sorted(curva):
+            raise ValueError("La curva no puede bajar al subir la temperatura")
     return {clave: config[clave] for clave in POR_DEFECTO}
 
 
 def cargar_config():
     try:
         with open(RUTA_CONFIG, encoding="utf-8") as f:
-            config = validar({**POR_DEFECTO, **json.load(f)})
-    except (OSError, ValueError, TypeError):
+            guardada = json.load(f)
+        if guardada.get("modo") == "inteligente":  # Versión anterior.
+            guardada["modo"] = "manual"
+        config = validar({**POR_DEFECTO, **guardada})
+    except (OSError, ValueError, TypeError, AttributeError):
         config = dict(POR_DEFECTO)
     # El máximo es una elección puntual: no sobrevive a un reinicio.
     if config["modo"] == "maximo":
-        config["modo"] = "inteligente"
+        config["modo"] = "auto"
     return config
 
 
@@ -94,6 +96,42 @@ def escribir_pwm(valor):
     except OSError as error:
         print(f"No se pudo escribir en pwm1_enable: {error}", flush=True)
         return False
+
+
+def ruta_objetivo():
+    ruta = f"{SYS}/devices/platform/omen_ventiladores/objetivo"
+    return ruta if os.path.exists(ruta) else None
+
+
+def escribir_objetivo(porcentajes):
+    """Fija la velocidad de cada ventilador. Necesita el módulo omen_ventiladores."""
+    valores = [round(maximo * p / 100) for maximo, p in zip(RPM_MAXIMAS, porcentajes)]
+    try:
+        with open(ruta_objetivo() or "", "w", encoding="utf-8") as f:
+            f.write(f"{valores[0]} {valores[1]}")
+        return True
+    except OSError as error:
+        print(f"No se pudo fijar la velocidad: {error}", flush=True)
+        return False
+
+
+def volver_a_auto():
+    """Devuelve el control a la BIOS.
+
+    Nunca se manda velocidad 0: dejaría los ventiladores parados hasta que
+    venciera el temporizador del firmware. Reescribir el perfil térmico hace
+    que la BIOS retome su propia curva.
+    """
+    correcto = escribir_pwm(PWM_AUTO)
+    ruta = f"{SYS}/firmware/acpi/platform_profile"
+    perfil = leer(ruta)
+    if perfil and perfil != "custom" and ruta_objetivo():
+        try:
+            with open(ruta, "w", encoding="utf-8") as f:
+                f.write(perfil)
+        except OSError:
+            pass
+    return correcto
 
 
 def leer_rpm():
@@ -130,25 +168,45 @@ def temperatura_gpu():
     return None
 
 
-def decidir(config, cpu, gpu, al_maximo, segundos_al_maximo):
-    """Decide si los ventiladores deben ir al máximo."""
-    if config["modo"] == "maximo":
-        return True
-    if config["modo"] == "auto" or cpu is None:
-        return False
-    gpu = gpu if gpu is not None else 0
-    if not al_maximo:
-        return cpu >= config["sube_cpu"] or gpu >= config["sube_gpu"]
-    frio = cpu <= config["baja_cpu"] and gpu <= config["baja_gpu"]
-    return not (frio and segundos_al_maximo >= config["minimo"])
+def velocidad(curva, temperatura):
+    """Interpola la curva y devuelve un porcentaje."""
+    if temperatura is None or temperatura <= TEMPERATURAS[0]:
+        return curva[0]
+    for i in range(1, len(TEMPERATURAS)):
+        t0, t1 = TEMPERATURAS[i - 1], TEMPERATURAS[i]
+        if temperatura <= t1:
+            return round(curva[i - 1] + (curva[i] - curva[i - 1]) * (temperatura - t0) / (t1 - t0))
+    return curva[-1]
+
+
+def suavizar(anterior, actual):
+    """Evita acelerones por picos: sube a medias y baja 1 °C por ciclo."""
+    if actual is None or anterior is None:
+        return actual
+    if actual > anterior:
+        return (anterior + actual) / 2 if actual - anterior > 1 else actual
+    return max(actual, anterior - 1)
+
+
+def decidir(config, cpu, gpu, suave_cpu, suave_gpu):
+    """Devuelve "auto", "maximo" o los porcentajes de los dos ventiladores."""
+    if config["modo"] != "manual":
+        return config["modo"]
+    if cpu is None:
+        return "auto"  # Sin temperatura no se decide nada: manda la BIOS.
+    if cpu >= CRITICA_CPU or (gpu or 0) >= CRITICA_GPU:
+        return "maximo"
+    return (velocidad(config["curva_cpu"], suave_cpu), velocidad(config["curva_gpu"], suave_gpu))
 
 
 class Servicio:
     def __init__(self):
         self.config = cargar_config()
-        self.al_maximo = None
-        self.desde = 0.0
+        self.aplicado = None
+        self.enviado = 0.0
         self.cpu = self.gpu = None
+        self.suave_cpu = self.suave_gpu = None
+        self.perfil = None
         self.dormido = self.tiempo_dormido()
 
     @staticmethod
@@ -157,32 +215,64 @@ class Servicio:
 
     def medir(self):
         self.cpu, self.gpu = temperatura_cpu(), temperatura_gpu()
+        self.suave_cpu = suavizar(self.suave_cpu, self.cpu)
+        self.suave_gpu = suavizar(self.suave_gpu, self.gpu)
+
+    def comprobar_cambios_externos(self):
+        """Suspender o cambiar el modo de energía puede deshacer lo aplicado."""
+        dormido = self.tiempo_dormido()
+        perfil = leer(f"{SYS}/firmware/acpi/platform_profile")
+        if dormido - self.dormido > 1 or perfil != self.perfil:
+            self.enviado = float("-inf")
+        self.dormido, self.perfil = dormido, perfil
+
+    def sin_modulo(self, decision):
+        """Sin velocidades intermedias, la curva solo elige entre automático y máximo."""
+        limite = BAJA_SIN_MODULO if self.aplicado == "maximo" else SUBE_SIN_MODULO
+        return "maximo" if max(decision) >= limite else "auto"
 
     def aplicar(self):
-        dormido = self.tiempo_dormido()
-        if dormido - self.dormido > 1:
-            self.al_maximo = None  # Tras suspender, el firmware puede haberlo cambiado.
-        self.dormido = dormido
+        self.comprobar_cambios_externos()
+        decision = decidir(self.config, self.cpu, self.gpu, self.suave_cpu, self.suave_gpu)
+        if isinstance(decision, tuple) and ruta_objetivo() is None:
+            decision = self.sin_modulo(decision)
 
-        segundos = time.monotonic() - self.desde
-        maximo = decidir(self.config, self.cpu, self.gpu, bool(self.al_maximo), segundos)
-        if maximo == self.al_maximo:
+        ahora = time.monotonic()
+        antes = self.aplicado
+        # Los modos fijos no caducan; la curva se reenvía para que el firmware no la suelte.
+        caduca = REENVIO if isinstance(decision, tuple) else float("inf")
+        if decision == antes and ahora - self.enviado < caduca:
             return
-        if escribir_pwm(PWM_MAXIMO if maximo else PWM_AUTO):
-            self.al_maximo, self.desde = maximo, time.monotonic()
-            print(f"CPU {self.cpu} °C, GPU {self.gpu} °C: "
-                  f"{'máximo' if maximo else 'automático'}", flush=True)
+        if decision == "maximo":
+            correcto = escribir_pwm(PWM_MAXIMO)
+        elif decision == "auto":
+            correcto = volver_a_auto()
+        else:
+            # Al salir del máximo hay que avisar a hp-wmi o lo volvería a activar.
+            if not isinstance(antes, tuple):
+                escribir_pwm(PWM_AUTO)
+            correcto = escribir_objetivo(decision)
+        if correcto:
+            self.aplicado, self.enviado = decision, ahora
+            if type(decision) is not type(antes) or (decision != antes and decision in MODOS):
+                nombre = decision if isinstance(decision, str) else "curva manual"
+                print(f"CPU {self.cpu} °C, GPU {self.gpu} °C: {nombre}", flush=True)
+        elif isinstance(decision, tuple):
+            volver_a_auto()
+            self.aplicado = None
 
     def estado(self):
         return {
             "ok": True,
             "config": self.config,
-            "limites": LIMITES,
+            "temperaturas": TEMPERATURAS,
+            "velocidad_minima": VELOCIDAD_MINIMA,
             "cpu": self.cpu,
             "gpu": self.gpu,
             "rpm": leer_rpm(),
-            "al_maximo": bool(self.al_maximo),
+            "aplicado": self.aplicado,
             "compatible": carpeta_hp() is not None,
+            "modulo": ruta_objetivo() is not None,
         }
 
     def responder(self, peticion):
@@ -195,7 +285,7 @@ class Servicio:
             nueva = validar({**self.config, **cambios})
             guardar_config(nueva)
             if nueva["modo"] != self.config["modo"]:
-                self.al_maximo = None  # El modo nuevo decide desde cero, sin esperas.
+                self.aplicado = None  # El modo nuevo decide desde cero, sin esperas.
             self.config = nueva
             self.aplicar()
         return self.estado()
@@ -250,7 +340,7 @@ def abrir_socket():
 
 def main():
     if sys.argv[1:] == ["--auto"]:
-        sys.exit(0 if escribir_pwm(PWM_AUTO) else 1)
+        sys.exit(0 if volver_a_auto() else 1)
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
@@ -258,7 +348,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        escribir_pwm(PWM_AUTO)
+        volver_a_auto()
 
 
 if __name__ == "__main__":

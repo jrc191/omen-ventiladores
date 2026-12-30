@@ -8,7 +8,6 @@ Restart=on-failure
 RestartSec=5
 RuntimeDirectory=omen-ventiladores
 StateDirectory=omen-ventiladores
-NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

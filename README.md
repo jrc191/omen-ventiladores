@@ -4,15 +4,18 @@ Aplicación para controlar con clics los ventiladores de un HP Omen 16-c0xxx (pl
 
 ![Ventana principal](datos/captura.png)
 
-## Modos
+## Qué hace
 
-| Modo | Qué hace |
-| --- | --- |
-| Automático | Los controla la BIOS |
-| Inteligente | Al máximo cuando la CPU o la gráfica se calientan; automático cuando se enfrían |
-| Máximo | Siempre al máximo, hasta que se cambie o se reinicie |
+- **Modo de energía:** Eco, Equilibrado o Rendimiento. Es el mismo ajuste del menú rápido de GNOME.
+- **Ventiladores en Auto:** los controla la BIOS.
+- **Ventiladores en Manual:** siguen una curva propia para la CPU y otra para la gráfica. Los puntos se arrastran con el ratón o se mueven con las flechas.
+- **Ventiladores en Máximo:** siempre a tope, hasta que se cambie o se reinicie.
 
-El driver `hp-wmi` solo ofrece automático y máximo en esta placa, así que no hay curva gradual.
+## Protecciones
+
+- A 92 °C en la CPU u 85 °C en la gráfica, los ventiladores van al máximo aunque la curva diga otra cosa.
+- La curva no baja del 25 % ni puede descender al subir la temperatura.
+- Si no se puede leer la CPU, o el servicio se detiene, el control vuelve a la BIOS. Tras salir del modo manual puede tardar hasta 2 minutos en notarse.
 
 ## Instalar o actualizar
 
@@ -33,7 +36,8 @@ sudo bash desinstalar.sh
 ## Cómo funciona
 
 - `src/servicio.py`: servicio de systemd. Lee las temperaturas, decide y escribe en `pwm1_enable`. Al pararse devuelve el control a la BIOS.
-- `src/app.py`: ventana en GTK 4 y libadwaita. Habla con el servicio por un socket local al que solo acceden los administradores (grupo `wheel`), así que no pide contraseña.
+- `modulo/`: módulo del kernel que permite velocidades intermedias en la placa 8912, porque `hp-wmi` solo ofrece automático y máximo en ella. Se compila en un contenedor y se vuelve a compilar solo cuando cambia el kernel. Requiere Secure Boot desactivado. Si no está disponible, la curva alterna entre automático y máximo.
+- `src/app.py` y `src/curva.py`: ventana en GTK 4 y libadwaita. Habla con el servicio por un socket local al que solo acceden los administradores (grupo `wheel`), así que no pide contraseña.
 
 Si la gráfica está dormida no se consulta, para no despertarla ni gastar batería.
 
@@ -47,4 +51,5 @@ python3 -m unittest discover tests
 
 ```bash
 journalctl -fu omen-ventiladores
+journalctl -u omen-ventiladores-modulo
 ```
