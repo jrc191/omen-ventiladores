@@ -115,7 +115,7 @@ class ServicioReal(unittest.TestCase):
         self.assertEqual((estado["cpu"], estado["gpu"], estado["rpm"]), (55, None, [2398, 2211]))
         self.assertEqual(estado["config"]["modo"], "manual")  # Migrado de la versión anterior.
         self.pedir({"cambios": {"modo": "maximo"}})
-        self.assertEqual(self.pwm(), "0")
+        self.assertEqual((self.pwm(), self.modulo.read_text()), ("2", "55 57"))
         curva = [40, 40, 40, 60, 80, 100]
         self.pedir({"cambios": {"modo": "manual", "curva_cpu": curva}})
         self.assertEqual((self.pwm(), self.modulo.read_text()), ("2", "22 17"))
@@ -143,7 +143,7 @@ class ServicioReal(unittest.TestCase):
         self.crear_modulo()
         self.temperatura.write_text("95000")
         time.sleep(2.5)
-        self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("0", "maximo"))
+        self.assertEqual((self.modulo.read_text(), self.pedir({})["aplicado"]), ("55 57", "maximo"))
         self.temperatura.unlink()
         time.sleep(2.5)
         self.assertEqual((self.pwm(), self.pedir({})["aplicado"]), ("2", "auto"))
@@ -176,13 +176,43 @@ class ServicioReal(unittest.TestCase):
             (self.hp / "fan2_input").write_text("0")
             self.temperatura.write_text("75000")
             time.sleep(7)
-            self.assertEqual(self.pwm(), "0", modo)
+            self.assertEqual(self.pedir({})["aplicado"], "maximo", modo)
 
     def test_parado_en_auto_y_frio_es_normal(self):
         self.pedir({"cambios": {"modo": "auto"}})
         (self.hp / "fan1_input").write_text("0")
         time.sleep(7)
         self.assertEqual(self.pwm(), "2")
+
+    def test_el_maximo_se_repite(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "maximo"}})
+        self.modulo.write_text("0 0")  # El firmware lo suelta.
+        time.sleep(servicio.REENVIO + 3)
+        self.assertEqual(self.modulo.read_text(), "55 57")
+
+    def test_maximo_parado_prueba_la_otra_via(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "maximo"}})
+        (self.hp / "fan1_input").write_text("0")
+        time.sleep(7)
+        self.assertEqual(self.pwm(), "0")
+
+    def test_maximo_sin_modulo(self):
+        self.pedir({"cambios": {"modo": "maximo"}})
+        self.assertEqual(self.pwm(), "0")
+
+    def test_auto_parado_en_templado_usa_la_curva_de_serie(self):
+        self.crear_modulo()
+        self.pedir({"cambios": {"modo": "auto"}})
+        (self.hp / "fan1_input").write_text("0")
+        self.temperatura.write_text("64000")
+        time.sleep(8)
+        self.assertIsInstance(self.pedir({})["aplicado"], list)
+        (self.hp / "fan1_input").write_text("2500")
+        self.temperatura.write_text("45000")
+        time.sleep(3)
+        self.assertEqual(self.pedir({})["aplicado"], "auto")
 
     def test_sin_modulo_alterna(self):
         self.assertFalse(self.pedir({})["modulo"])
