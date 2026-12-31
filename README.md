@@ -19,7 +19,8 @@ El estilo se elige en **Apariencia** y los dos tienen las mismas funciones. En C
 ## Protecciones
 
 - A 92 °C en la CPU u 85 °C en la gráfica, los ventiladores van al máximo aunque la curva diga otra cosa.
-- Si un ventilador se para con el equipo a 70 °C o más, van al máximo durante al menos un minuto. Si se para en manual, además sube la velocidad mínima.
+- Si un ventilador se para en Manual o Máximo, la app repite la orden de otra forma. A 70 °C o más, van al máximo durante al menos un minuto.
+- En Auto es normal que la BIOS los pare en frío. Si siguen parados a 60 °C, la app usa su curva de serie hasta que el equipo se enfría.
 - La curva no baja del 25 % ni puede descender al subir la temperatura.
 - Si no se puede leer la CPU, o el servicio se detiene, el control vuelve a la BIOS. Tras salir del modo manual puede tardar hasta 2 minutos en notarse.
 

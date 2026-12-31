@@ -18,7 +18,7 @@ RUTA_CONFIG = os.environ.get("OMEN_CONFIG", "/var/lib/omen-ventiladores/config.j
 GRUPO = "wheel"
 
 INTERVALO = 2
-REENVIO = 15  # El firmware suelta el modo manual a los 120 s sin órdenes.
+REENVIO = 15  # El firmware suelta el manual y el máximo a los 120 s sin órdenes.
 PWM_MAXIMO, PWM_AUTO = "0", "2"
 MODOS = ("auto", "manual", "maximo")
 
@@ -28,7 +28,8 @@ RPM_MAXIMAS = (55, 57)  # Centenares de rpm de cada ventilador.
 CRITICA_CPU, CRITICA_GPU = 92, 85  # A partir de aquí, al máximo diga lo que diga la curva.
 SUBE_SIN_MODULO, BAJA_SIN_MODULO = 80, 55
 RPM_PARADO, CICLOS_PARADO = 500, 3  # Por debajo de esas rpm durante 3 ciclos, está parado.
-CALIENTE, SEGUNDOS_RESCATE = 70, 60
+FRIO, TEMPLADO, CALIENTE = 50, 60, 70
+SEGUNDOS_RESCATE = 60
 SUBIDA_SUELO, SUELO_MAXIMO = 10, 60
 
 POR_DEFECTO = {
@@ -236,6 +237,9 @@ class Servicio:
         self.parado = 0
         self.suelo = VELOCIDAD_MINIMA
         self.rescate_hasta = 0.0
+        self.respaldo = False
+        self.maximo_por_driver = False
+        self.via = None
         self.dormido = self.tiempo_dormido()
 
     @staticmethod
@@ -267,22 +271,52 @@ class Servicio:
         """Reacciona si un ventilador se para cuando no debería.
 
         En manual sube la velocidad mínima, por si el firmware no admite una tan
-        baja. Con el equipo caliente, en cualquier modo, pone el máximo.
+        baja. Al máximo prueba la otra forma de pedirlo. En automático es normal
+        que se paren en frío; si pasa en templado, la BIOS no está respondiendo
+        y se usa la curva de serie hasta que se enfríe.
         """
-        caliente = max(self.cpu or 0, self.gpu or 0) >= CALIENTE
-        manual = isinstance(decision, tuple)
-        if self.parado >= CICLOS_PARADO and (caliente or manual):
+        temperatura = max(self.cpu or 0, self.gpu or 0)
+        if temperatura < FRIO or self.config["modo"] != "auto":
+            self.respaldo = False
+        if self.parado >= CICLOS_PARADO and (decision != "auto" or temperatura >= TEMPLADO):
             print(f"AVISO: ventilador parado. rpm {self.rpm}, CPU {self.cpu} °C, "
-                  f"GPU {self.gpu} °C, pedido {self.aplicado}", flush=True)
+                  f"GPU {self.gpu} °C, pedido {self.aplicado} por {self.via}", flush=True)
             self.parado = 0
             self.enviado = float("-inf")
-            if manual:
+            if self.aplicado == "maximo":
+                self.maximo_por_driver = not self.maximo_por_driver
+            elif isinstance(decision, tuple):
                 self.suelo = min(self.suelo + SUBIDA_SUELO, SUELO_MAXIMO)
-            if caliente:
+            if decision == "auto" and ruta_objetivo():
+                self.respaldo = True
+            if temperatura >= CALIENTE:
                 self.rescate_hasta = ahora + SEGUNDOS_RESCATE
         if ahora < self.rescate_hasta:
             return "maximo"
-        return tuple(max(v, self.suelo) for v in decision) if manual else decision
+        if decision == "auto" and self.respaldo:
+            decision = (velocidad(POR_DEFECTO["curva_cpu"], self.suave_cpu),
+                        velocidad(POR_DEFECTO["curva_gpu"], self.suave_gpu))
+        if isinstance(decision, tuple):
+            return tuple(max(v, self.suelo) for v in decision)
+        return decision
+
+    def enviar(self, decision):
+        """Manda la orden al driver. Devuelve si ha funcionado."""
+        if decision == "auto":
+            self.via = "bios"
+            return volver_a_auto()
+        maximo = decision == "maximo"
+        if ruta_objetivo() and not (maximo and self.maximo_por_driver):
+            # Antes hay que avisar a hp-wmi, o volvería a poner su máximo cada 90 s.
+            if self.via != "modulo":
+                escribir_pwm(PWM_AUTO)
+            self.via = "modulo"
+            if escribir_objetivo((100, 100) if maximo else decision):
+                return True
+        if not maximo:
+            return False
+        self.via = "driver"
+        return escribir_pwm(PWM_MAXIMO)
 
     def aplicar(self):
         self.comprobar_cambios_externos()
@@ -296,19 +330,11 @@ class Servicio:
         ahora = time.monotonic()
         decision = self.proteger(decision, ahora)
         antes = self.aplicado
-        # Los modos fijos no caducan; la curva se reenvía para que el firmware no la suelte.
-        caduca = REENVIO if isinstance(decision, tuple) else float("inf")
+        # Todo se repite para que el firmware no lo suelte, salvo devolverle el control.
+        caduca = float("inf") if decision == "auto" else REENVIO
         if decision == antes and ahora - self.enviado < caduca:
             return
-        if decision == "maximo":
-            correcto = escribir_pwm(PWM_MAXIMO)
-        elif decision == "auto":
-            correcto = volver_a_auto()
-        else:
-            # Al salir del máximo hay que avisar a hp-wmi o lo volvería a activar.
-            if not isinstance(antes, tuple):
-                escribir_pwm(PWM_AUTO)
-            correcto = escribir_objetivo(decision)
+        correcto = self.enviar(decision)
         if correcto:
             self.aplicado, self.enviado = decision, ahora
             if type(decision) is not type(antes) or (decision != antes and decision in MODOS):
