@@ -32,6 +32,8 @@ SUBE_SIN_MODULO, BAJA_SIN_MODULO = 80, 55
 RPM_PARADO, CICLOS_PARADO = 500, 3  # Por debajo de esas rpm durante 3 ciclos, está parado.
 FRIO, TEMPLADO, CALIENTE = 50, 60, 70
 SEGUNDOS_RESCATE = 60
+# Cada lectura del sensor de nouveau mantiene la gráfica despierta unos 5 s.
+NOUVEAU_TEMPLADA, NOUVEAU_ESPERA = 60, 12
 SUBIDA_SUELO, SUELO_MAXIMO = 10, 60
 TOPES = (75, 80, 85, 88)  # Por debajo de CRITICA_CPU, para no forzar el máximo a cada pico.
 REENVIO_TOPE = 30  # El firmware puede cambiarlo al suspender o cambiar de modo de energía.
@@ -224,13 +226,36 @@ def temperatura_cpu():
     return None
 
 
-def temperatura_gpu():
-    """None si la gráfica duerme: consultarla la despertaría y gastaría batería."""
-    for carpeta in glob.glob(f"{SYS}/bus/pci/drivers/nvidia/0000:*"):
+def graficas_despiertas(driver):
+    """Carpetas de las gráficas de ese driver que ya están despiertas."""
+    for carpeta in glob.glob(f"{SYS}/bus/pci/drivers/{driver}/0000:*"):
         if not (leer(f"{carpeta}/class") or "").startswith("0x03"):
             continue
-        if leer(f"{carpeta}/power/runtime_status") != "active":
-            continue
+        if leer(f"{carpeta}/power/runtime_status") == "active":
+            yield carpeta
+
+
+ultima_nouveau = {}  # carpeta: (cuándo se leyó, grados)
+
+
+def temperatura_nouveau(carpeta):
+    """Lee el sensor de nouveau. En frío espacia las lecturas: cada una retrasa el reposo."""
+    cuando, grados = ultima_nouveau.get(carpeta, (0.0, None))
+    ahora = time.monotonic()
+    if grados is not None and grados < NOUVEAU_TEMPLADA and ahora - cuando < NOUVEAU_ESPERA:
+        return grados
+    grados = None
+    for ruta in glob.glob(f"{carpeta}/hwmon/hwmon*/temp1_input"):
+        valor = leer(ruta)
+        if valor and valor.isdigit():
+            grados = int(valor) // 1000
+    ultima_nouveau[carpeta] = (ahora, grados)
+    return grados
+
+
+def temperatura_gpu():
+    """None si la gráfica duerme: consultarla la despertaría y gastaría batería."""
+    for carpeta in graficas_despiertas("nvidia"):
         try:
             salida = subprocess.run(
                 ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"],
@@ -240,13 +265,9 @@ def temperatura_gpu():
             return None
         encontrado = re.match(r"\d+", salida.strip())
         return int(encontrado.group()) if encontrado else None
-    for carpeta in glob.glob(f"{SYS}/class/hwmon/hwmon*"):  # Driver libre.
-        if leer(f"{carpeta}/name") != "nouveau":
-            continue
-        if leer(f"{carpeta}/device/power/runtime_status") != "active":
-            continue
-        valor = leer(f"{carpeta}/temp1_input")
-        return int(valor) // 1000 if valor and valor.isdigit() else None
+    for carpeta in graficas_despiertas("nouveau"):
+        return temperatura_nouveau(carpeta)
+    ultima_nouveau.clear()
     return None
 
 

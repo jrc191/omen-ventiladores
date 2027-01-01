@@ -198,14 +198,21 @@ esac
         self.assertTrue(self.pedir({})["ok"])
 
     def test_grafica_con_driver_libre(self):
-        gpu = self.temperatura.parents[1] / "hwmon9"
-        (gpu / "device/power").mkdir(parents=True)
-        (gpu / "name").write_text("nouveau")
-        (gpu / "temp1_input").write_text("62000")
-        estado = gpu / "device/power/runtime_status"
+        gpu = self.hp.parents[4] / "bus/pci/drivers/nouveau/0000:01:00.0"
+        (gpu / "power").mkdir(parents=True)
+        (gpu / "hwmon/hwmon9").mkdir(parents=True)
+        (gpu / "class").write_text("0x030000")
+        sensor, estado = gpu / "hwmon/hwmon9/temp1_input", gpu / "power/runtime_status"
+        sensor.write_text("62000")
         estado.write_text("active")
         time.sleep(2.5)
         self.assertEqual(self.pedir({})["gpu"], 62)
+        sensor.write_text("45000")
+        time.sleep(2.5)
+        self.assertEqual(self.pedir({})["gpu"], 45)
+        sensor.write_text("50000")  # En frío no se vuelve a leer hasta pasados 12 s.
+        time.sleep(2.5)
+        self.assertEqual(self.pedir({})["gpu"], 45)
         estado.write_text("suspended")
         time.sleep(2.5)
         self.assertIsNone(self.pedir({})["gpu"])
