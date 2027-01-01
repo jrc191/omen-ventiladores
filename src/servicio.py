@@ -6,6 +6,7 @@ import grp
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -15,6 +16,7 @@ import time
 SYS = os.environ.get("OMEN_SYS", "/sys")
 RUTA_SOCKET = os.environ.get("OMEN_SOCKET", "/run/omen-ventiladores/control.sock")
 RUTA_CONFIG = os.environ.get("OMEN_CONFIG", "/var/lib/omen-ventiladores/config.json")
+RUTA_TOPE_SERIE = os.path.join(os.path.dirname(RUTA_CONFIG), "tope-serie.json")
 GRUPO = "wheel"
 
 INTERVALO = 2
@@ -31,10 +33,13 @@ RPM_PARADO, CICLOS_PARADO = 500, 3  # Por debajo de esas rpm durante 3 ciclos, e
 FRIO, TEMPLADO, CALIENTE = 50, 60, 70
 SEGUNDOS_RESCATE = 60
 SUBIDA_SUELO, SUELO_MAXIMO = 10, 60
+TOPES = (75, 80, 85, 88)  # Por debajo de CRITICA_CPU, para no forzar el máximo a cada pico.
+REENVIO_TOPE = 30  # El firmware puede cambiarlo al suspender o cambiar de modo de energía.
 
 POR_DEFECTO = {
     "modo": "auto",
     "turbo": True,
+    "tope": None,
     "curva_cpu": [30, 35, 45, 60, 80, 100],
     "curva_gpu": [30, 35, 45, 65, 90, 100],
 }
@@ -54,6 +59,9 @@ def validar(config):
         raise ValueError("Modo desconocido")
     if type(config.get("turbo")) is not bool:
         raise ValueError("El turbo solo puede estar activado o desactivado")
+    tope = config.get("tope")
+    if tope is not None and (type(tope) is not int or tope not in TOPES):
+        raise ValueError("Temperatura máxima no válida")
     for clave in ("curva_cpu", "curva_gpu"):
         curva = config.get(clave)
         if not isinstance(curva, list) or len(curva) != len(TEMPERATURAS):
@@ -124,6 +132,47 @@ def escribir_turbo(activo):
             print(f"No se pudo cambiar el turbo: {error}", flush=True)
 
 
+def ryzenadj(*argumentos):
+    """Devuelve la salida de RyzenAdj o None si no está o falla."""
+    programa = shutil.which("ryzenadj")
+    if programa is None:
+        return None
+    try:
+        return subprocess.run([programa, *argumentos], capture_output=True, text=True,
+                              timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def leer_tope():
+    encontrado = re.search(r"THM LIMIT CORE\s*\|\s*(\d+)", ryzenadj("--info") or "")
+    return int(encontrado.group(1)) if encontrado else None
+
+
+def escribir_tope(grados):
+    return "Successfully set tctl_temp" in (ryzenadj(f"--tctl-temp={grados}") or "")
+
+
+def tope_de_serie():
+    """Límite de fábrica. Se anota una vez por arranque, antes de cambiar nada."""
+    arranque = leer("/proc/sys/kernel/random/boot_id")
+    try:
+        with open(RUTA_TOPE_SERIE, encoding="utf-8") as f:
+            guardado = json.load(f)
+        if guardado["arranque"] == arranque:
+            return guardado["grados"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    grados = leer_tope()
+    if grados is not None:
+        try:
+            with open(RUTA_TOPE_SERIE, "w", encoding="utf-8") as f:
+                json.dump({"arranque": arranque, "grados": grados}, f)
+        except OSError as error:
+            print(f"No se pudo anotar el límite de serie: {error}", flush=True)
+    return grados
+
+
 def ruta_objetivo():
     ruta = f"{SYS}/devices/platform/omen_ventiladores/objetivo"
     return ruta if os.path.exists(ruta) else None
@@ -191,6 +240,13 @@ def temperatura_gpu():
             return None
         encontrado = re.match(r"\d+", salida.strip())
         return int(encontrado.group()) if encontrado else None
+    for carpeta in glob.glob(f"{SYS}/class/hwmon/hwmon*"):  # Driver libre.
+        if leer(f"{carpeta}/name") != "nouveau":
+            continue
+        if leer(f"{carpeta}/device/power/runtime_status") != "active":
+            continue
+        valor = leer(f"{carpeta}/temp1_input")
+        return int(valor) // 1000 if valor and valor.isdigit() else None
     return None
 
 
@@ -240,6 +296,9 @@ class Servicio:
         self.respaldo = False
         self.maximo_por_driver = False
         self.via = None
+        self.tope_serie = tope_de_serie()
+        self.tope_enviado = float("-inf")
+        self.tope_correcto = True
         self.dormido = self.tiempo_dormido()
 
     @staticmethod
@@ -259,8 +318,21 @@ class Servicio:
         dormido = self.tiempo_dormido()
         perfil = leer(f"{SYS}/firmware/acpi/platform_profile")
         if dormido - self.dormido > 1 or perfil != self.perfil:
-            self.enviado = float("-inf")
+            self.enviado = self.tope_enviado = float("-inf")
         self.dormido, self.perfil = dormido, perfil
+
+    def aplicar_tope(self):
+        """Repite el límite elegido. Sin límite, no se toca el de la BIOS."""
+        tope, ahora = self.config["tope"], time.monotonic()
+        if tope is None or ahora - self.tope_enviado < REENVIO_TOPE:
+            return
+        correcto = escribir_tope(tope)
+        if self.tope_correcto and not correcto:
+            print(f"No se pudo limitar la CPU a {tope} °C", flush=True)
+        self.tope_correcto, self.tope_enviado = correcto, ahora
+
+    def quitar_tope(self):
+        self.tope_correcto = self.tope_serie is not None and escribir_tope(self.tope_serie)
 
     def sin_modulo(self, decision):
         """Sin velocidades intermedias, la curva solo elige entre automático y máximo."""
@@ -320,6 +392,7 @@ class Servicio:
 
     def aplicar(self):
         self.comprobar_cambios_externos()
+        self.aplicar_tope()
         # Activado no se impone: el modo Eco del sistema puede quitarlo por su cuenta.
         if not self.config["turbo"]:
             escribir_turbo(False)
@@ -356,6 +429,9 @@ class Servicio:
             "aplicado": self.aplicado,
             "compatible": carpeta_hp() is not None,
             "turbo_disponible": bool(rutas_turbo()),
+            "topes": TOPES,
+            "tope_disponible": shutil.which("ryzenadj") is not None,
+            "tope_correcto": self.tope_correcto,
             "modulo": ruta_objetivo() is not None,
         }
 
@@ -370,9 +446,15 @@ class Servicio:
             guardar_config(nueva)
             if nueva["modo"] != self.config["modo"]:
                 self.aplicado = None  # El modo nuevo decide desde cero, sin esperas.
-            if nueva["turbo"] and not self.config["turbo"]:
-                escribir_turbo(True)
+            if nueva["tope"] != self.config["tope"]:
+                self.tope_enviado = float("-inf")
+                if nueva["tope"] is None:
+                    self.quitar_tope()
+            encender = nueva["turbo"] and not self.config["turbo"]
             self.config = nueva
+            self.aplicar_tope()  # Antes que el turbo, para no subir sin límite.
+            if encender:
+                escribir_turbo(True)
             self.aplicar()
         return self.estado()
 

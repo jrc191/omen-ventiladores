@@ -42,6 +42,13 @@ VENTILADORES = (
     ("manual", "Manual", "Sigue tu curva"),
     ("maximo", "Máximo", "Siempre a tope"),
 )
+TOPES = (
+    ("75", "75 °C", "Más fresco"),
+    ("80", "80 °C", "Intermedio"),
+    ("85", "85 °C", "Más potencia"),
+    ("88", "88 °C", "Casi toda la potencia"),
+    ("serie", "De serie", "El límite de la BIOS"),
+)
 PREAJUSTES = (
     ("Silencioso", [25, 25, 35, 50, 70, 100]),
     ("Equilibrado", [30, 35, 45, 60, 80, 100]),
@@ -327,7 +334,8 @@ class Ventana(Adw.ApplicationWindow):
         if self.cristal:
             pagina.append(etiqueta("Rendimiento", "titulo-grande"))
         pagina.append(self.crear_lecturas())
-        seccion("Modo de energía", self.opciones_energia, self.crear_turbo())
+        seccion("Modo de energía", self.opciones_energia, self.crear_turbo(),
+                self.crear_tope(opciones))
         seccion("Ventiladores", self.opciones_ventilador, self.panel)
         seccion("Apariencia", estilos)
         seccion("Actualizaciones", self.actualizaciones)
@@ -375,6 +383,35 @@ class Ventana(Adw.ApplicationWindow):
     def al_cambiar_turbo(self, *_):
         if not self.poniendo_turbo:
             self.enviar({"cambios": {"turbo": self.turbo.get_active()}})
+
+    def crear_tope(self, opciones):
+        self.fila_tope = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                                 css_classes=["panel"])
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        textos.append(etiqueta("Temperatura máxima de la CPU", "titulo-fila"))
+        self.nota_tope = etiqueta("", "nota", wrap=True)
+        textos.append(self.nota_tope)
+        self.fila_tope.append(textos)
+        self.opciones_tope = opciones(TOPES, self.al_elegir_tope)
+        self.fila_tope.append(self.opciones_tope)
+        return self.fila_tope
+
+    def al_elegir_tope(self, clave):
+        self.enviar({"cambios": {"tope": None if clave == "serie" else int(clave)}})
+
+    def mostrar_tope(self, estado):
+        tope = estado["config"]["tope"]
+        self.fila_tope.set_sensitive(estado["tope_disponible"])
+        self.opciones_tope.marcar("serie" if tope is None else str(tope))
+        if not estado["tope_disponible"]:
+            texto = "No disponible: falta RyzenAdj en el sistema"
+        elif estado["tope_correcto"]:
+            texto = "Al llegar a ella, el procesador baja de velocidad. Se recuerda al reiniciar"
+        elif tope is None:
+            texto = "El límite de la BIOS volverá al reiniciar"
+        else:
+            texto = "No se pudo aplicar. El procesador usa el límite anterior"
+        self.nota_tope.set_label(texto)
 
     def crear_panel(self):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -473,6 +510,7 @@ class Ventana(Adw.ApplicationWindow):
         self.aviso.set_revealed(True)
         self.opciones_ventilador.set_sensitive(False)
         self.fila_turbo.set_sensitive(False)
+        self.fila_tope.set_sensitive(False)
         self.panel.set_sensitive(False)
         for lectura in self.lecturas.values():
             lectura.poner(None)
@@ -501,6 +539,7 @@ class Ventana(Adw.ApplicationWindow):
         self.poniendo_turbo = True
         self.turbo.set_active(estado["config"]["turbo"])
         self.poniendo_turbo = False
+        self.mostrar_tope(estado)
 
         modo = estado["config"]["modo"]
         self.opciones_ventilador.marcar(modo)

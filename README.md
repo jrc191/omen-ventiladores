@@ -12,6 +12,7 @@ El estilo se elige en **Apariencia** y los dos tienen las mismas funciones. En C
 
 - **Modo de energía:** Eco, Equilibrado o Rendimiento. Es el mismo ajuste del menú rápido de GNOME.
 - **Turbo de la CPU:** al desactivarlo, el procesador no pasa de su frecuencia base. Equivale a bajar el «estado máximo del procesador» en Windows. Se recuerda al reiniciar.
+- **Temperatura máxima de la CPU:** 75, 80, 85 u 88 °C, o el límite de serie. Al llegar a ella, el procesador baja de velocidad en vez de seguir calentándose. Se recuerda al reiniciar. Usa RyzenAdj, que viene con Bazzite.
 - **Ventiladores en Auto:** los controla la BIOS.
 - **Ventiladores en Manual:** siguen una curva propia para la CPU y otra para la gráfica. Los puntos se arrastran con el ratón o se mueven con las flechas.
 - **Ventiladores en Máximo:** siempre a tope, hasta que se cambie o se reinicie.
