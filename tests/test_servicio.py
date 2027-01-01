@@ -57,6 +57,12 @@ class Validar(unittest.TestCase):
         with self.assertRaises(ValueError):
             servicio.validar({**CONFIG, "modo": "x"})
 
+    def test_tope(self):
+        self.assertEqual(servicio.validar({**CONFIG, "tope": 80})["tope"], 80)
+        for tope in (0, 105, 80.0, "80", True, []):
+            with self.assertRaises(ValueError, msg=tope):
+                servicio.validar({**CONFIG, "tope": tope})
+
 
 class ServicioReal(unittest.TestCase):
     def setUp(self):
@@ -80,10 +86,22 @@ class ServicioReal(unittest.TestCase):
         self.config = raiz / "config.json"
         self.config.write_text('{"modo": "inteligente", "sube_cpu": 85}')
         self.socket = str(raiz / "s.sock")
+        self.tope = raiz / "tope"
+        self.tope.write_text("95")
+        self.ryzenadj = raiz / "bin/ryzenadj"
+        self.ryzenadj.parent.mkdir()
+        self.ryzenadj.write_text(f"""#!/bin/sh
+case "$1" in
+--info) echo "| THM LIMIT CORE      |    $(cat {self.tope}).000 | tctl-temp |" ;;
+*) printf %s "${{1#--tctl-temp=}}" > {self.tope}; echo "Successfully set tctl_temp to 1" ;;
+esac
+""")
+        self.ryzenadj.chmod(0o755)
         self.proceso = subprocess.Popen(
             [sys.executable, str(SRC / "servicio.py")], stdout=subprocess.DEVNULL,
             env={**os.environ, "OMEN_SYS": str(raiz / "sys"), "OMEN_SOCKET": self.socket,
-                 "OMEN_CONFIG": str(self.config)})
+                 "OMEN_CONFIG": str(self.config),
+                 "PATH": f"{self.ryzenadj.parent}:{os.environ['PATH']}"})
         self.addCleanup(self.parar)
         for _ in range(100):
             if os.path.exists(self.socket):
@@ -161,6 +179,43 @@ class ServicioReal(unittest.TestCase):
         self.pedir({"cambios": {"turbo": True}})
         self.assertEqual(turbo.read_text(), "1")
         self.assertFalse(self.pedir({"cambios": {"turbo": 1}})["ok"])
+
+    def test_tope(self):
+        self.assertEqual(self.tope.read_text(), "95")  # De serie no se toca.
+        estado = self.pedir({"cambios": {"tope": 80}})
+        self.assertEqual((self.tope.read_text(), estado["tope_correcto"]), ("80", True))
+        self.assertEqual(json.loads(self.config.read_text())["tope"], 80)
+        self.tope.write_text("100")  # El firmware lo cambia con el modo de energía.
+        self.perfil.write_text("performance")
+        time.sleep(2.5)
+        self.assertEqual(self.tope.read_text(), "80")
+        self.pedir({"cambios": {"tope": None}})
+        self.assertEqual(self.tope.read_text(), "95")
+
+    def test_tope_que_falla(self):
+        self.ryzenadj.write_text("#!/bin/sh\nexit 1\n")
+        self.assertFalse(self.pedir({"cambios": {"tope": 80}})["tope_correcto"])
+        self.assertTrue(self.pedir({})["ok"])
+
+    def test_grafica_con_driver_libre(self):
+        gpu = self.hp.parents[4] / "bus/pci/drivers/nouveau/0000:01:00.0"
+        (gpu / "power").mkdir(parents=True)
+        (gpu / "hwmon/hwmon9").mkdir(parents=True)
+        (gpu / "class").write_text("0x030000")
+        sensor, estado = gpu / "hwmon/hwmon9/temp1_input", gpu / "power/runtime_status"
+        sensor.write_text("62000")
+        estado.write_text("active")
+        time.sleep(2.5)
+        self.assertEqual(self.pedir({})["gpu"], 62)
+        sensor.write_text("45000")
+        time.sleep(2.5)
+        self.assertEqual(self.pedir({})["gpu"], 45)
+        sensor.write_text("50000")  # En frío no se vuelve a leer hasta pasados 12 s.
+        time.sleep(2.5)
+        self.assertEqual(self.pedir({})["gpu"], 45)
+        estado.write_text("suspended")
+        time.sleep(2.5)
+        self.assertIsNone(self.pedir({})["gpu"])
 
     def test_parado_en_frio_sube_el_minimo(self):
         self.crear_modulo()
